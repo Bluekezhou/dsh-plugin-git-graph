@@ -206,6 +206,9 @@
     if (!result.ok) throw new Error(result.error?.message || result.error?.code || '');
     return result.value;
   }
+  // The header dot only needs to know whether anything is uncommitted; a partial
+  // listing with at least one file still counts as changed.
+  const workspaceDirty = data => Array.isArray(data?.files) && data.files.length > 0;
   // Only interpret ordinary unified hunks; combined diffs and mode-only changes stay verbatim.
   function unifiedRows(text) {
     const lines=text.split('\n'); if(lines.at(-1)==='') lines.pop();
@@ -223,7 +226,7 @@
     }
     return inside?{rows,added,removed}:null;
   }
-  if (typeof window === 'undefined' && typeof module !== 'undefined') { module.exports = {layout, visible, chips, historyLoader, historyPager, autoRefresh, commitFiles, displayPath, workspaceGroups, workspaceRead, unifiedRows}; return; }
+  if (typeof window === 'undefined' && typeof module !== 'undefined') { module.exports = {layout, visible, chips, historyLoader, historyPager, autoRefresh, commitFiles, displayPath, workspaceGroups, workspaceRead, unifiedRows, workspaceDirty}; return; }
   window.__ModuleLoader__.load({
     id: 'dsh-plugin-git-graph',
     factory(require) {
@@ -434,6 +437,13 @@
         const headerSlot='conversation.session.header.utilities';
         function HeaderGraph({sessionId}) {
           const label=t('openGraph');
+          // The dot tracks the whole working tree, so the header keeps its own
+          // status read: polled like the panes, independent of whether they are open.
+          const [revision,setRevision]=useState(0);
+          const args=useMemo(()=>({sessionId}),[sessionId]);
+          const {data,phase,pending}=useWorkspaceRead(ctx.connection,'status',args,revision);
+          useAutoRefresh(()=>setRevision(n=>n+1),()=>phase==='loading'||pending);
+          const changed=workspaceDirty(data),count=data?.files.length||0,wsLabel=changed?`${t('openWorkspace')} · ${t('fileCount',{n:count})}`:t('openWorkspace');
           function open(kind) {
             const sidebar=ctx.sidebarRight;
             if(sidebar.mounted.getSnapshot()!==sessionId) return;
@@ -442,7 +452,7 @@
             // contains this singleton page the host reveals it instead of replacing it.
             sidebar.openTab(kind,tab ? {replaceTab:tab.id} : undefined);
           }
-          return h(React.Fragment,null,h('style',null,'.gg-header-open{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}.gg-header-open:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.gg-header-open:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary)}'),h('button',{type:'button',className:'gg-header-open',title:t('openWorkspace'),'aria-label':t('openWorkspace'),onClick:()=>open('git-working-tree')},h(WorkspaceIcon,{size:18})),h('button',{type:'button',className:'gg-header-open',title:label,'aria-label':label,onClick:()=>open('git-graph')}, h('svg',{width:18,height:18,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,'aria-hidden':true},h('path',{d:'M5 6v12m0-9c0 4 7 2 7 6M12 8h8m-5 5h5m-9 5h9'}),h('circle',{cx:5,cy:4,r:2}),h('circle',{cx:5,cy:20,r:2}))));
+          return h(React.Fragment,null,h('style',null,'.gg-header-open{position:relative;display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}.gg-header-open:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.gg-header-open:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary)}.gg-header-dot{position:absolute;top:6px;right:6px;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-state-success-primary);box-shadow:0 0 0 1px var(--dsw-alias-bg-base);pointer-events:none}'),h('button',{type:'button',className:'gg-header-open',title:wsLabel,'aria-label':wsLabel,onClick:()=>open('git-working-tree')},h(WorkspaceIcon,{size:18}),changed && h('span',{className:'gg-header-dot','aria-hidden':true})),h('button',{type:'button',className:'gg-header-open',title:label,'aria-label':label,onClick:()=>open('git-graph')}, h('svg',{width:18,height:18,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,'aria-hidden':true},h('path',{d:'M5 6v12m0-9c0 4 7 2 7 6M12 8h8m-5 5h5m-9 5h9'}),h('circle',{cx:5,cy:4,r:2}),h('circle',{cx:5,cy:20,r:2}))));
         }
         ctx.effect(()=>ctx.slots.inject(headerSlot,()=>ctx.slots.register({name:headerSlot,id:ID,order:-9,locale:NS},HeaderGraph)));
         const load=historyLoader(ctx.connection);
