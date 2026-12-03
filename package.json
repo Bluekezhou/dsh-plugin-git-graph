@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-git-graph",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Browse Git history and inspect staged, unstaged and untracked files in the session repository.",
