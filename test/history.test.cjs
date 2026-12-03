@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, mkdirSync, rmSync, realpathSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, realpathSync, writeFileSync, symlinkSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -260,4 +260,60 @@ test('detects a ref changed while Git was reading a page', { skip: process.platf
     process.env.PATH = `${bin}:${original}`;
     await assert.rejects(historyPage(cwd, nextCursor), { code: 'git-graph/restart' });
   } finally { process.env.PATH = original; }
+});
+
+test('a non-repository folder lists its immediate child repositories and browses one by opaque tag', async t => {
+  const { cwd, git } = fixture(t); // cwd itself is not a repository
+  const make = (name, subjects) => {
+    const root = path.join(cwd, name); mkdirSync(root);
+    git(['init', '-q', '-b', 'main'], root);
+    for (const subject of subjects) {
+      writeFileSync(path.join(root, 'file.txt'), subject);
+      git(['add', 'file.txt'], root); git(['commit', '-q', '-m', subject], root);
+    }
+    return git(['rev-parse', 'HEAD'], root);
+  };
+  const alphaTip = make('alpha', ['alpha one', 'alpha two']), betaTip = make('beta', ['beta one']);
+  // Plain folders are skipped, repositories deeper down are not descended into, symlinks are not offered.
+  mkdirSync(path.join(cwd, 'zplain', 'deep'), { recursive: true }); git(['init', '-q', '-b', 'main'], path.join(cwd, 'zplain', 'deep'));
+  symlinkSync(path.join(cwd, 'alpha'), path.join(cwd, 'alink'));
+
+  const list = await history(cwd, undefined, 's1');
+  assert.equal(list.status, 'not-repo'); assert.equal(list.commits.length, 0); assert.equal(list.reposTruncated, false);
+  assert.deepEqual(list.repos.map(r => r.name), ['alpha', 'beta']);
+  assert.deepEqual(Object.keys(list.repos[0]).sort(), ['name', 'tag']);
+  assert.ok(list.repos.every(r => /^[a-f0-9]{32}$/.test(r.tag)));
+
+  const [alpha, beta] = list.repos;
+  const view = await history(cwd, undefined, 's1', alpha.tag);
+  assert.equal(view.status, 'ok'); assert.equal(view.repo, 'alpha'); assert.equal(view.branch, 'main'); assert.equal(view.head, alphaTip);
+  assert.deepEqual(view.commits.map(c => c.subject), ['alpha two', 'alpha one']);
+
+  // Tags are session-bound and opaque: a path, a malformed tag or another session's tag never reaches Git.
+  await assert.rejects(history(cwd, undefined, 's2', alpha.tag), /not found/);
+  await assert.rejects(history(cwd, undefined, 's1', 'f'.repeat(32)), /not found/);
+  await assert.rejects(history(cwd, undefined, 's1', beta.tag + '0'), /Invalid repository selector/);
+  await assert.rejects(history(cwd, undefined, 's1', 'alpha'), /Invalid repository selector/);
+  await assert.rejects(history(cwd, undefined, 's1', '../alpha'), /Invalid repository selector/);
+
+  // Changed files come from the selected repository only.
+  assert.deepEqual((await files(cwd, alphaTip, undefined, 's1', alpha.tag)).files.map(f => f.path), ['file.txt']);
+  await assert.rejects(files(cwd, betaTip, undefined, 's1', alpha.tag), /not reachable/);
+});
+
+test('a child repository pages by its own cursor; a cursor never crosses repositories', async t => {
+  const { cwd, git } = fixture(t);
+  const root = path.join(cwd, 'kid'); mkdirSync(root);
+  git(['init', '-q', '-b', 'main'], root);
+  let stream = '';
+  for (let i = 0; i < 205; i++) { const s = `commit ${i}`; stream += `commit refs/heads/main\ncommitter A <a@example.invalid> ${1000000000 + i} +0000\ndata ${s.length}\n${s}\n\n`; }
+  git(['fast-import', '--quiet'], root, stream);
+  const { repos } = await history(cwd, undefined, 's1');
+  assert.deepEqual(repos.map(r => r.name), ['kid']);
+  const first = await history(cwd, undefined, 's1', repos[0].tag);
+  assert.equal(first.commits.length, 200); assert.ok(first.page.nextCursor); assert.equal(first.repo, 'kid');
+  const rest = await historyPage(cwd, first.page.nextCursor, undefined, 's1', repos[0].tag);
+  assert.equal(rest.commits.length, 5); assert.equal(rest.page.nextCursor, null); assert.equal(rest.repo, 'kid');
+  // The same cursor addressed to the session directory, which is not a repository, restarts.
+  await assert.rejects(historyPage(cwd, first.page.nextCursor), { code: 'git-graph/restart' });
 });

@@ -81,15 +81,15 @@ async function mergedBranches(rows, head, git) {
   return out;
 }
 
-function history(cwd, signal, sessionId = '') {
-  return readPage(cwd, null, signal, sessionId);
+function history(cwd, signal, sessionId = '', repo) {
+  return readPage(cwd, null, signal, sessionId, repo);
 }
 
-async function historyPage(cwd, cursor, signal, sessionId = '') {
+async function historyPage(cwd, cursor, signal, sessionId = '', repo) {
   if (typeof cursor !== 'string' || cursor.length > 160) throw restart();
   const match = /^([1-9]\d{0,15})\.([0-9a-f]{40}|[0-9a-f]{64})\.([0-9a-f]{64})$/.exec(cursor);
   if (!match || !Number.isSafeInteger(+match[1]) || +match[1] % PAGE_SIZE !== 0) throw restart();
-  return readPage(cwd, { offset: +match[1], hash: match[2], mac: match[3] }, signal, sessionId);
+  return readPage(cwd, { offset: +match[1], hash: match[2], mac: match[3] }, signal, sessionId, repo);
 }
 
 function gitReader(cwd, signal) {
@@ -138,7 +138,8 @@ function fileName(bytes) {
     ? String.fromCharCode(b) : '\\' + b.toString(8).padStart(3, '0')).join('') + '"';
 }
 
-async function files(cwd, oid, signal) {
+async function files(cwd, oid, signal, sessionId = '', repo) {
+  if (repo != null) cwd = (await childRepo(cwd, signal, sessionId, repo)).root;
   if (typeof oid !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(oid)) throw new Error('A full commit OID is required.');
   oid = oid.toLowerCase();
   const git = gitReader(cwd, signal);
@@ -174,14 +175,30 @@ async function files(cwd, oid, signal) {
   return { files: rows, truncated: truncated || pos < stdout.length };
 }
 
-async function readPage(cwd, cursor, signal, sessionId) {
+// A repository outside the session directory can only be addressed by the opaque
+// tag `children()` minted for this session; paths from the wire are never accepted.
+async function childRepo(cwd, signal, sessionId, repo) {
+  if (typeof repo !== 'string' || !/^[a-f0-9]{32}$/.test(repo)) throw new Error('Invalid repository selector.');
+  const { repos } = await children(cwd, signal, sessionId);
+  const child = repos.find(r => r.tag === repo);
+  if (!child) throw new Error('Repository not found under the session directory.');
+  return child;
+}
+
+async function readPage(cwd, cursor, signal, sessionId, repo) {
+  let name = null;
+  if (repo != null) ({ root: cwd, name } = await childRepo(cwd, signal, sessionId, repo));
   const git = gitReader(cwd, signal);
   const result = { status: 'ok', commits: [], head: null, branch: null, truncated: false,
     page: { nextCursor: null }, merged: { branches: [], hiddenHashes: [], partial: false } };
   if (await git(['rev-parse', '--git-dir'], { probe: true }) === null) {
     if (cursor) throw restart();
-    return { ...result, status: 'not-repo' };
+    if (name) throw new Error('Repository not found under the session directory.');
+    // Not a repository itself: offer the immediate child repositories by name and tag.
+    const group = await children(cwd, signal, sessionId);
+    return { ...result, status: 'not-repo', repos: group.repos.map(({ name, tag }) => ({ name, tag })), reposTruncated: group.truncated };
   }
+  if (name) result.repo = name;
   // Capture all traversal roots (including other worktrees' detached HEADs) as
   // immutable commit IDs. Also capture the labels; a tag-only change invalidates a page.
   async function snapshot() {

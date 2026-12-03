@@ -75,10 +75,11 @@
     return out;
   }
   function historyLoader(connection) {
-    return async (sessionId, cursor, signal) => {
-      const first = cursor === null;
+    // `repo` is the opaque tag of an immediate child repository; omitted for the session directory itself.
+    return async (sessionId, cursor, signal, repo) => {
+      const first = cursor === null, extra = repo ? {repo} : {};
       const result = await connection.rpc.call('/api', first ? 'gitGraph/history' : 'gitGraph/historyPage',
-        {args:first ? {sessionId} : {sessionId,cursor}}, signal);
+        {args:first ? {sessionId,...extra} : {sessionId,cursor,...extra}}, signal);
       if (!result.ok) throw Object.assign(new Error(result.error?.message || result.error?.code || String(result.error)), {code:result.error?.code});
       return result.value;
     };
@@ -86,7 +87,7 @@
 
   // One pager per mounted session/cwd. Lock and invalidate synchronously, before
   // React renders a disabled button; an RPC may settle even after it was aborted.
-  function historyPager(sessionId, load, publish) {
+  function historyPager(sessionId, load, publish, repo) {
     let state = {phase:'idle', data:null, cursor:null}, request = null, active = false;
     let firstCursor = null;
     function update(next) { state = next; publish(next); }
@@ -98,7 +99,7 @@
       if (append || discard || !state.data || state.phase === 'appending')
         update({phase:append ? 'appending' : 'loading', data:discard ? null : state.data, cursor});
       try {
-        const page = await load(sessionId, cursor, current.signal);
+        const page = await load(sessionId, cursor, current.signal, repo);
         if (request !== current) return;
         if (!append) {
           const next = page.page?.nextCursor ?? null;
@@ -157,7 +158,7 @@
   }
   // Each history mount owns a small cache of successful immutable commit lists.
   // Each expanded detail owns its request, including the right to publish/cache it.
-  function commitFiles(connection, sessionId) {
+  function commitFiles(connection, sessionId, repo) {
     const cache = new Map();
     return async (oid, signal, publish) => {
       await Promise.resolve(); // StrictMode can dispose the first effect before sending.
@@ -165,7 +166,7 @@
       try {
         let data = cache.get(oid);
         if (!data) {
-          const result = await connection.rpc.call('/api', 'gitGraph/files', {args:{sessionId,oid}}, signal);
+          const result = await connection.rpc.call('/api', 'gitGraph/files', {args:{sessionId,oid,...(repo ? {repo} : {})}}, signal);
           if (signal.aborted) return;
           if (!result.ok) throw new Error(result.error?.message || result.error?.code || '');
           data = result.value;
@@ -243,11 +244,13 @@
       Object.assign(copy.zh,{childScope:'此目录下的 {n} 个仓库',workspaceOutside:'当前目录不在 Git 仓库中，直属子目录也未找到仓库。',partialStatus:'结果不完整：部分文件或仓库未列出。'});
       Object.assign(copy.zh,{comparison:'代码差异',rawPatch:'原始补丁',wrap:'自动换行',moreLines:'再显示 200 行',oldNew:'左列为旧行号，右列为新行号'});
       Object.assign(copy.en,{comparison:'Code changes',rawPatch:'Raw patch',wrap:'Wrap lines',moreLines:'Show 200 more lines',oldNew:'Old line numbers on the left, new on the right'});
+      Object.assign(copy.zh,{pickRepo:'当前目录不在 Git 仓库中，请选择一个子目录仓库查看它的提交图。',changeRepo:'切换仓库'});
+      Object.assign(copy.en,{pickRepo:'This folder is not a Git repository. Pick a repository to browse its history.',changeRepo:'Switch repository'});
       const style = `
 .gg-ws-entry[aria-expanded=true]{background:var(--gg-hover);font-weight:600}.gg-ws .gg-patch{padding:0;border:1px solid var(--gg-border);border-radius:7px;overflow:hidden}.gg-diff-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--gg-hover);padding:5px 8px;border-bottom:1px solid var(--gg-border)}.gg-diff-bar strong{margin-inline-end:auto}.gg-diff-bar label{display:inline-flex;align-items:center;gap:3px;cursor:pointer}.gg-diff-count{font:600 12px ui-monospace,monospace}.gg-diff-count.add{color:var(--gg-lane-4)}.gg-diff-count.del{color:var(--gg-lane-5)}.gg-diff-body{overflow:auto;max-height:55vh;overscroll-behavior:contain;font:12px/1.65 ui-monospace,monospace;tab-size:4;font-variant-numeric:tabular-nums}.gg-diff-lines{width:max-content;min-width:100%}.gg-wrap .gg-diff-lines{width:100%}.gg-code-row{display:grid;grid-template-columns:var(--gg-gutter) var(--gg-gutter) 2ch minmax(0,1fr);white-space:pre}.gg-wrap .gg-code-row,.gg-patch .gg-wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}.gg-code-row.add{background:color-mix(in srgb,var(--gg-lane-4) 13%,transparent)}.gg-code-row.del{background:color-mix(in srgb,var(--gg-lane-5) 13%,transparent)}.gg-num,.gg-sign{color:var(--gg-muted);text-align:right;user-select:none}.gg-sign{text-align:center}.gg-hunk,.gg-diff-note{padding:3px 8px;color:var(--gg-muted);overflow-wrap:anywhere;white-space:pre-wrap}.gg-hunk{background:var(--gg-hover);border-block:1px solid var(--gg-border)}.gg-ws .gg-diff-body pre{max-height:none;overflow:visible;padding:6px 8px}.gg-diff-body code{font:inherit}
 
 .gg-ws h3{font:inherit;font-weight:600;margin:12px 6px 4px}.gg-ws ul{list-style:none;padding:0;margin:0}.gg-ws-entry{width:100%;display:flex;gap:6px;align-items:baseline;padding:5px 6px;text-align:start;background:none;border:0;border-radius:4px}.gg-ws-entry code{font-size:inherit}.gg-ws-status{color:var(--gg-muted);min-width:2ch;font-family:monospace}.gg-patch{margin:2px 6px 8px;padding:6px 8px;border-inline-start:2px solid var(--gg-border);min-width:0}.gg-patch pre{direction:ltr;overflow:auto;max-height:48vh;margin:0;tab-size:4;white-space:pre;font:12px/1.55 ui-monospace,monospace}.gg-ws .gg-scroll{padding-bottom:12px}
-.gg-files{margin-top:5px;border-top:1px solid var(--gg-border);padding-top:4px}.gg-files h3{font:inherit;font-weight:600;margin:0}.gg-files ul{list-style:none;margin:3px 0;padding:0}.gg-files li{display:flex;align-items:baseline;gap:6px}.gg-file-status{flex:none;color:var(--gg-muted)}.gg-file-path{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}.gg-files button{margin:2px 0;background:none;border:1px solid var(--gg-border);border-radius:4px}
+.gg-files{margin-top:5px;border-top:1px solid var(--gg-border);padding-top:4px}.gg-files h3{font:inherit;font-weight:600;margin:0}.gg-files ul{list-style:none;margin:3px 0;padding:0}.gg-files li{display:flex;align-items:baseline;gap:6px}.gg-file-status{flex:none;color:var(--gg-muted)}.gg-file-path{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}.gg-files button{margin:2px 0;background:none;border:1px solid var(--gg-border);border-radius:4px}.gg-repos ul{list-style:none;margin:4px 8px;padding:0;display:grid;gap:4px}.gg-repos button{display:block;width:100%;text-align:start;border:1px solid var(--gg-border);border-radius:4px;padding:4px 8px;overflow-wrap:anywhere}
 .gg-line{display:flex;align-items:center;min-width:0}.gg-chips{display:inline-flex;flex:0 1 auto;min-width:0}.gg-line .gg-chips .gg-ref{min-width:0;max-width:none}.gg-line .gg-sub{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.gg-line .k-more{flex:none}.gg-view .gg-detail .gg-ref{box-sizing:border-box;max-width:100%;white-space:normal;overflow-wrap:anywhere}.gg-detail-summary{white-space:normal;overflow-wrap:anywhere}.gg-note{margin:0;flex:none}
 .gg-view{--gg-fg:var(--dsw-alias-label-primary);--gg-muted:var(--dsw-alias-label-secondary);--gg-border:var(--dsw-alias-border-l2);--gg-hover:var(--dsw-alias-interactive-bg-hover);--gg-accent:var(--dsw-alias-state-business-primary);--gg-row:max(22px,1.5em);height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;color:var(--gg-fg);font-size:.8125rem}
 /* The graph artwork shares the reference palette; chrome inherits DSH tokens. */
@@ -308,14 +311,17 @@
         }, []);
       }
       function History({sessionId, actions, load, connection, t}) {
-        const readFiles=useMemo(()=>commitFiles(connection,sessionId),[connection,sessionId]);
+        // `repo` names an immediate child repository by its opaque tag; null means the session directory.
+        // Each choice owns a fresh pager so pages of two repositories never mix.
+        const [repo,pickRepo]=useState(null);
+        const readFiles=useMemo(()=>commitFiles(connection,sessionId,repo),[connection,sessionId,repo]);
         const [state,setState]=useState({phase:'loading'}),[selected,select]=useState(null),[showMerged,setShowMerged]=useState(false),[size,setSize]=useState(0),[feedback,setFeedback]=useState(null);
         const pane=useRef(null), moreButton=useRef(null), focusAfterAppend=useRef(null), note=useRef(null), attempt=useRef(0);
         const pager=useMemo(()=>historyPager(sessionId,load,next=>{
           const button=moreButton.current;
           focusAfterAppend.current=next.appendedFrom!=null && button && button.ownerDocument.activeElement===button ? button : null;
           setState(next);
-        }),[sessionId,load]);
+        },repo),[sessionId,load,repo]);
         useEffect(()=>{
           // Skip an RPC for an already-disposed mount (including StrictMode's probe).
           let mounted=true;
@@ -346,13 +352,18 @@
           target?.focus({preventScroll:true});
         },[state,data,hashes]);
         const total=data?.commits.length || 0,merged=data?.merged?.branches.length || 0;
+        // Outside a repository the Host lists immediate child repositories instead of commits.
+        const repos=data?.status==='not-repo' ? data.repos || [] : [], context=[data?.repo, data?.branch || (data?.head?t('detached'):'')].filter(Boolean).join(' · ');
         const status=[total>0 && t('count',{n:total}),total>rows.length && t('hidden',{n:total-rows.length}),
           busy?t('loading'):failed?`${t(total?'stale':'error')} ${state.reason}`:phase==='moreError'?`${t('moreError')} ${state.reason}`:
-          appending?t('loadingMore'):phase==='legacy'?t('legacy'):data?.status==='not-repo'?t('outside'):!total?t('empty'):!cursor?t('end'):null].filter(Boolean).join(' · ');
+          appending?t('loadingMore'):phase==='legacy'?t('legacy'):repos.length?t('childScope',{n:repos.length}):data?.status==='not-repo'?t('outside'):!total?t('empty'):!cursor?t('end'):null].filter(Boolean).join(' · ');
         return h('section',{ref:pane,className:`gg-view ${limit===4?'gg-narrow':''}`,'aria-label':t('title')},h('style',null,style),
-          h('header',{className:'gg-bar'},h('h2',null,t('title')),h('span',{className:'gg-context'},data?.branch || (data?.head?t('detached'):'')),h('button',{type:'button',onClick:pager.refresh,disabled:busy},t(failed?'retry':'refresh'))),
+          h('header',{className:'gg-bar'},h('h2',null,t('title')),h('span',{className:'gg-context',title:context},context),data?.repo && h('button',{type:'button',onClick:()=>pickRepo(null)},t('changeRepo')),h('button',{type:'button',onClick:pager.refresh,disabled:busy},t(failed?'retry':'refresh'))),
           merged>0 && h('button',{type:'button',className:'gg-toggle','aria-pressed':showMerged,onClick:()=>setShowMerged(v=>!v)},t(showMerged?'hide':'show',{n:merged})),
-          h('div',{className:'gg-scroll','aria-busy':busy || appending},rows.length>0 && h('table',{className:'gg-table','aria-label':t('title')},h('colgroup',null,h('col'),limit!==4 && h('col',{className:'gg-datecol'}),wide && h('col',{className:'gg-authorcol'}),h('col',{className:'gg-hashcol'})),h('tbody',null,rows.map(row=>h(Commit,{key:row.c.hash,row,limit,wide,hashes,head:data.head,branch:data.branch,t,open:selected===row.c.hash,toggle:id=>select(prev=>prev===id?null:id),feedback,onCopy,readFiles})))),
+          h('div',{className:'gg-scroll','aria-busy':busy || appending},
+            repos.length>0 && h('section',{className:'gg-repos','aria-label':t('pickRepo')},h('p',{className:'gg-note'},t('pickRepo'),data.reposTruncated && ` ${t('partialStatus')}`),
+              h('ul',null,repos.map(r=>h('li',{key:r.tag},h('button',{type:'button',onClick:()=>pickRepo(r.tag)},displayPath(r.name)))))),
+            rows.length>0 && h('table',{className:'gg-table','aria-label':t('title')},h('colgroup',null,h('col'),limit!==4 && h('col',{className:'gg-datecol'}),wide && h('col',{className:'gg-authorcol'}),h('col',{className:'gg-hashcol'})),h('tbody',null,rows.map(row=>h(Commit,{key:row.c.hash,row,limit,wide,hashes,head:data.head,branch:data.branch,t,open:selected===row.c.hash,toggle:id=>select(prev=>prev===id?null:id),feedback,onCopy,readFiles})))),
             cursor && h('button',{type:'button',ref:moreButton,className:'gg-toggle gg-more','aria-disabled':appending,onClick:pager.more},t(appending?'loadingMore':phase==='moreError'?'retry':'more'))),
           h('p',{ref:note,tabIndex:-1,className:'gg-note',role:'status'},status,total>0?` · ${t('source')} · ${t('auto')}`:` · ${t('auto')}`),
           h('span',{className:'gg-sr',role:'status'},feedback?t(feedback.ok?'copied':'manual'):''));

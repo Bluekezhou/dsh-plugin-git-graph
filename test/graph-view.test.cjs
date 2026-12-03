@@ -135,3 +135,10 @@ test('disposed session ignores late RPCs and commands; changed host snapshot res
   current.calls[2].success(page([c('replacement')],null)); await more;
   assert.equal(current.latest().data.commits[0].hash,'replacement');
 });
+
+test('the loader names an opaque repository tag on first pages and continuations only', async()=>{
+  const calls=[];
+  const load=historyLoader({rpc:{call:async(url,method,body)=>{calls.push([method,{...body.args}]);return {ok:true,value:page([],null)};}}});
+  await load('s1', null, undefined); await load('s1', null, undefined, 'abc'); await load('s1', 'c', undefined, 'abc'); await load('s1', 'c', undefined, '');
+  assert.deepEqual(calls,[['gitGraph/history',{sessionId:'s1'}],['gitGraph/history',{sessionId:'s1',repo:'abc'}],['gitGraph/historyPage',{sessionId:'s1',cursor:'c',repo:'abc'}],['gitGraph/historyPage',{sessionId:'s1',cursor:'c'}]]);
+});
