@@ -9,6 +9,45 @@
     return commits.filter(c => !hidden.has(c.hash));
   }
 
+  // The only variable-height part of history is the single expanded detail.
+  // Keep that row mounted (even far outside the window) so its RPC and focus survive.
+  function rowTop(i, {height, open, detail}) {
+    return i * height + (open >= 0 && i > open ? detail : 0);
+  }
+  function rowAt(y, {height, open, detail}) {
+    if (open >= 0 && y >= (open + 1) * height) y = Math.max(open * height, y - detail);
+    return Math.max(0, Math.floor(y / height));
+  }
+  function historyRange(top, viewport, geometry) {
+    return {start:Math.max(0, rowAt(top, geometry) - 10),
+      end:rowAt(top + viewport, geometry) + 11, height:geometry.height};
+  }
+  function historyWindow(count, {start, end, height}, pins) {
+    const first = Math.max(0, Math.min(start, count - 1));
+    const indices = new Set(pins.filter(i => i >= 0 && i < count));
+    for (let i = first; i < Math.min(count, end); i++) indices.add(i);
+    const parts = [];
+    let next = 0;
+    for (const index of [...indices].sort((a,b) => a-b)) {
+      if (index > next) parts.push({gap:(index-next)*height});
+      parts.push({index});
+      next = index + 1;
+    }
+    if (next < count) parts.push({gap:(count-next)*height});
+    return parts;
+  }
+  // Preserve the top commit and partial-row offset across refolding, insertions,
+  // font changes and asynchronous file-list growth above the viewport.
+  function anchoredTop(previous, positions, geometry) {
+    if (!previous || previous.top <= 0) return 0;
+    const i = Math.min(previous.rows.length - 1, rowAt(previous.top, previous));
+    const index = positions.get(previous.rows[i]?.c.hash);
+    if (index == null) return previous.top;
+    const offset = previous.top - rowTop(i, previous);
+    const extent = rowTop(index + 1, geometry) - rowTop(index, geometry);
+    return rowTop(index, geometry) + Math.min(offset, extent);
+  }
+
   // Resolve entire routes before folding: a hidden endpoint must not leave a
   // misleading connected line in a visible lane. First parents inherit color.
   function layout(commits, limit) {
@@ -227,7 +266,7 @@
     }
     return inside?{rows,added,removed}:null;
   }
-  if (typeof window === 'undefined' && typeof module !== 'undefined') { module.exports = {layout, visible, chips, historyLoader, historyPager, autoRefresh, commitFiles, displayPath, workspaceGroups, workspaceRead, unifiedRows, workspaceDirty}; return; }
+  if (typeof window === 'undefined' && typeof module !== 'undefined') { module.exports = {historyRange, historyWindow, rowAt, rowTop, anchoredTop, layout, visible, chips, historyLoader, historyPager, autoRefresh, commitFiles, displayPath, workspaceGroups, workspaceRead, unifiedRows, workspaceDirty}; return; }
   window.__ModuleLoader__.load({
     id: 'dsh-plugin-git-graph',
     factory(require) {
@@ -281,7 +320,7 @@
             h('code',{className:'gg-file-path'},f.oldPath!=null && path(f.oldPath),f.oldPath!=null && ' → ',path(f.path))))),
           data?.truncated && h('div',null,t('filesTruncated')));
       }
-      function Commit({row,limit,wide,head,branch,hashes,t,open,toggle,feedback,onCopy,readFiles}) {
+      function Commit({row,rowIndex,limit,wide,head,branch,hashes,t,open,toggle,feedback,onCopy,readFiles}) {
         const {c} = row, merge = c.parents.length > 1, narrow = limit === 4;
         const detailId=React.useId(), rowRef=useRef(null);
         const all = chips(c, head, branch), trees = c.refs.filter(r => r.kind === 'worktree');
@@ -290,14 +329,14 @@
         const date = new Date(c.date);
         const pad = n => String(n).padStart(2,'0');
         const when = Number.isNaN(+date) ? c.date : `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-        return h(React.Fragment,null,h('tr',{className:`gg-row${merge?' gg-merge':''}`,ref:rowRef,'data-oid':c.hash,tabIndex:0,'aria-controls':open?detailId:undefined,'aria-current':c.hash===head || undefined,'aria-expanded':open,'aria-label':`${t('details')}: ${c.subject || c.hash}`,
+        return h(React.Fragment,null,h('tr',{className:`gg-row${merge?' gg-merge':''}`,ref:rowRef,'aria-rowindex':rowIndex,'data-oid':c.hash,tabIndex:0,'aria-controls':open?detailId:undefined,'aria-current':c.hash===head || undefined,'aria-expanded':open,'aria-label':`${t('details')}: ${c.subject || c.hash}`,
           onClick:e=>{if(!e.target.closest('button') && !window.getSelection()?.toString()) toggle(c.hash);},onKeyDown:e=>{if(e.target===e.currentTarget && ['Enter',' '].includes(e.key)){e.preventDefault();toggle(c.hash);}}},
           h('td',{className:'gg-cell gg-subject',style:{paddingLeft:row.padding},title:c.subject},h(Tracks,{row,limit}),h('span',{className:'gg-line'},shown.length>0 && h('span',{className:'gg-chips'},...shown.map(badge)),
             (overflow.length>0 || c.refsTruncated) && h('span',{className:'gg-ref k-more',title:[...overflow.map(r=>r.name),...(c.refsTruncated?[t('moreRefs')]:[])].join(', ')},overflow.length?`+${overflow.length}${c.refsTruncated?'…':''}`:'…'),
             h('span',{className:'gg-sub'},c.subject || t('noTitle'))),h('span',{className:'gg-sr'},[merge && t('merge'),row.mark && t('fold'),row.stub && c.parents.length>0 && t('beyond')].filter(Boolean).join(', '))),
           !narrow && h('td',{className:'gg-cell gg-date',title:c.date},h('time',{dateTime:c.date},when)),wide && h('td',{className:'gg-cell gg-author',title:c.author},c.author),
           h('td',null,h('button',{type:'button',className:'gg-hash',title:`${t('copy')}: ${c.hash}`,'aria-label':`${t('copy')}: ${c.hash}`,onClick:()=>onCopy(c.hash)},feedback?.oid===c.hash && feedback.ok?'✓':c.hash.slice(0,7)))),
-          open && h('tr',{id:detailId,className:'gg-detail'},h('td',{colSpan:2+Number(!narrow)+Number(wide),style:{paddingLeft:row.detailPadding}},h(Tracks,{row,limit,detail:true}),
+          open && h('tr',{id:detailId,'aria-rowindex':rowIndex+1,className:'gg-detail'},h('td',{colSpan:2+Number(!narrow)+Number(wide),style:{paddingLeft:row.detailPadding}},h(Tracks,{row,limit,detail:true}),
             h('div',{className:'gg-detail-summary'},c.subject || t('noTitle')),h('div',null,t('hash'),': ',h('code',{ref:el=>{if(el && feedback?.oid===c.hash && !feedback.ok){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(el);selection?.removeAllRanges();selection?.addRange(range);}}},c.hash)),h('div',null,c.parents.length ? `${t('parent')}: ` : t('root'),c.parents.map((p,i)=>h('span',{key:p},i?', ':'',h('code',null,p),hashes.has(p)?'':` (${t('beyond')})`))),narrow && h('div',null,c.author,' · ',when),labels.map(badge),h(ChangedFiles,{oid:c.hash,readFiles,t,rowRef}))));
       }
       function useAutoRefresh(run, busy) {
@@ -309,6 +348,46 @@
           controller.start();
           return () => controller.stop();
         }, []);
+      }
+      function useHistoryWindow(rows, positions, selected, appendTarget) {
+        const scroller = useRef(null), last = useRef(null);
+        const [range, setRange] = useState({start:0, end:48, height:22});
+        const [focused, focus] = useState(null);
+        const open = positions.get(selected) ?? -1;
+        React.useLayoutEffect(() => {
+          const el = scroller.current, table = el.querySelector('.gg-table');
+          if (!table) { last.current = null; el.scrollTop = 0; return; }
+          const update = () => {
+            const g = last.current;
+            if (!g) return;
+            g.top = el.scrollTop;
+            const {start,end} = historyRange(g.top, el.clientHeight, g);
+            setRange(r => r.start === start && r.end === end && r.height === g.height ? r : {start,end,height:g.height});
+          };
+          const measure = () => {
+            const height = table.querySelector('.gg-row')?.getBoundingClientRect().height;
+            if (!height) return; // hidden pane; wait for ResizeObserver
+            const detail = table.querySelector('.gg-detail')?.getBoundingClientRect().height || 0;
+            const g = {height, open, detail, rows};
+            const prev = last.current;
+            // ResizeObserver also fires on initial observation. Don't restore a
+            // stale offset over a native scroll while geometry is unchanged.
+            if (prev?.rows === rows && prev.height === height && prev.open === open && prev.detail === detail) {
+              update(); return;
+            }
+            const top = anchoredTop(prev, positions, g);
+            last.current = g;
+            if (Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
+            update();
+          };
+          measure();
+          const observer = new ResizeObserver(measure);
+          observer.observe(el);
+          observer.observe(table);
+          el.addEventListener('scroll', update, {passive:true});
+          return () => { observer.disconnect(); el.removeEventListener('scroll', update); };
+        }, [rows, positions, open]);
+        return {scroller, focus, parts:historyWindow(rows.length, range, [open, positions.get(focused), positions.get(appendTarget)])};
       }
       function History({sessionId, actions, load, connection, t}) {
         // `repo` names an immediate child repository by its opaque tag; null means the session directory.
@@ -337,20 +416,22 @@
         const phaseRef=useRef(phase); phaseRef.current=phase;
         useAutoRefresh(pager.refresh,()=>phaseRef.current==='loading'||phaseRef.current==='appending');
         const commits=useMemo(()=>visible(data?.commits || [],data?.merged,showMerged),[data,showMerged]);
-        const rows=useMemo(()=>layout(commits,limit),[commits,limit]),hashes=useMemo(()=>new Set(commits.map(c=>c.hash)),[commits]);
-        useEffect(()=>{if(selected && !hashes.has(selected)) select(null);},[selected,hashes]);
+        const rows=useMemo(()=>layout(commits,limit),[commits,limit]),hashes=useMemo(()=>new Map(commits.map((c,i)=>[c.hash,i])),[commits]);
+        const appendTarget=useMemo(()=>state.appendedFrom == null ? null :
+          data.commits.slice(state.appendedFrom).find(c=>hashes.has(c.hash))?.hash,[state,hashes,data]);
+        const {scroller, focus, parts}=useHistoryWindow(rows,hashes,selected,appendTarget);
+        useEffect(()=>{if(selected && !data?.commits.some(c=>c.hash===selected)) select(null);},[selected,data]);
         React.useLayoutEffect(()=>{
           const button=focusAfterAppend.current;
           focusAfterAppend.current=null;
           if (!button) return;
           const doc=button.ownerDocument;
           if (doc.activeElement!==button && (button.isConnected || doc.activeElement!==doc.body)) return;
-          const first=data.commits.slice(state.appendedFrom).find(c=>hashes.has(c.hash));
           // The Host validates full hexadecimal OIDs. Focus without scrolling:
           // keyboard traversal continues at the new rows rather than skipping them.
-          const target=first ? pane.current.querySelector(`[data-oid="${first.hash}"]`) : moreButton.current || note.current;
+          const target=appendTarget ? pane.current.querySelector(`[data-oid="${appendTarget}"]`) : moreButton.current || note.current;
           target?.focus({preventScroll:true});
-        },[state,data,hashes]);
+        },[state,appendTarget]);
         const total=data?.commits.length || 0,merged=data?.merged?.branches.length || 0;
         // Outside a repository the Host lists immediate child repositories instead of commits.
         const repos=data?.status==='not-repo' ? data.repos || [] : [], context=[data?.repo, data?.branch || (data?.head?t('detached'):'')].filter(Boolean).join(' · ');
@@ -360,10 +441,17 @@
         return h('section',{ref:pane,className:`gg-view ${limit===4?'gg-narrow':''}`,'aria-label':t('title')},h('style',null,style),
           h('header',{className:'gg-bar'},h('h2',null,t('title')),h('span',{className:'gg-context',title:context},context),data?.repo && h('button',{type:'button',onClick:()=>pickRepo(null)},t('changeRepo')),h('button',{type:'button',onClick:pager.refresh,disabled:busy},t(failed?'retry':'refresh'))),
           merged>0 && h('button',{type:'button',className:'gg-toggle','aria-pressed':showMerged,onClick:()=>setShowMerged(v=>!v)},t(showMerged?'hide':'show',{n:merged})),
-          h('div',{className:'gg-scroll','aria-busy':busy || appending},
+          h('div',{className:'gg-scroll',ref:scroller,'aria-busy':busy || appending},
             repos.length>0 && h('section',{className:'gg-repos','aria-label':t('pickRepo')},h('p',{className:'gg-note'},t('pickRepo'),data.reposTruncated && ` ${t('partialStatus')}`),
               h('ul',null,repos.map(r=>h('li',{key:r.tag},h('button',{type:'button',onClick:()=>pickRepo(r.tag)},displayPath(r.name)))))),
-            rows.length>0 && h('table',{className:'gg-table','aria-label':t('title')},h('colgroup',null,h('col'),limit!==4 && h('col',{className:'gg-datecol'}),wide && h('col',{className:'gg-authorcol'}),h('col',{className:'gg-hashcol'})),h('tbody',null,rows.map(row=>h(Commit,{key:row.c.hash,row,limit,wide,hashes,head:data.head,branch:data.branch,t,open:selected===row.c.hash,toggle:id=>select(prev=>prev===id?null:id),feedback,onCopy,readFiles})))),
+            rows.length>0 && h('table',{className:'gg-table','aria-label':t('title'),
+              'aria-rowcount':rows.length + Number(hashes.has(selected)),
+              onFocus:e=>focus(e.target.closest('[data-oid]')?.dataset.oid ?? null),onBlur:()=>focus(null)},h('colgroup',null,h('col'),limit!==4 && h('col',{className:'gg-datecol'}),wide && h('col',{className:'gg-authorcol'}),h('col',{className:'gg-hashcol'})),h('tbody',null,parts.map(({index,gap},i)=>{
+                const expanded=hashes.get(selected);
+                if(gap) return h('tr',{key:'gap:'+i,'aria-hidden':true,style:{height:gap}},h('td',{colSpan:2+Number(limit!==4)+Number(wide)}));
+                const row=rows[index], rowIndex=index+1+Number(expanded<index);
+                return h(Commit,{key:row.c.hash,row,rowIndex,limit,wide,hashes,head:data.head,branch:data.branch,t,open:selected===row.c.hash,toggle:id=>select(prev=>prev===id?null:id),feedback,onCopy,readFiles});
+              }))),
             cursor && h('button',{type:'button',ref:moreButton,className:'gg-toggle gg-more','aria-disabled':appending,onClick:pager.more},t(appending?'loadingMore':phase==='moreError'?'retry':'more'))),
           h('p',{ref:note,tabIndex:-1,className:'gg-note',role:'status'},status,total>0?` · ${t('source')} · ${t('auto')}`:` · ${t('auto')}`),
           h('span',{className:'gg-sr',role:'status'},feedback?t(feedback.ok?'copied':'manual'):''));
