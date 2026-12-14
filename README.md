@@ -20,7 +20,7 @@
 
 ## 安装与验证
 
-在 DSH 的 **插件 → 添加插件** 中选择 `dsh-plugin-git-graph` 仓库根目录。需要 Host 上有 Git 2.45 或更新版本。适配并针对 DSH 0.2.2-rc.5 开发。
+在 DSH 的 **插件 → 添加插件** 中选择 `dsh-plugin-git-graph` 仓库根目录。需要 Host 上有 Git 2.45 或更新版本。适配并针对 DSH 0.3.0-rc.1 开发。
 
 ```sh
 npm run check
